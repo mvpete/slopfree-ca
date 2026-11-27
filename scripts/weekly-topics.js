@@ -26,13 +26,18 @@ import { readGolden, readJSON, nextPromptId, existingSlugs, writeJSON, writeText
 import { measure, qualify, objectiveScore, rank, reasonOf } from "./lib/qualify.js";
 import { planCost, stages } from "./lib/estimate.js";
 import { publicationChecks } from "./lib/publish.js";
+import { preflight } from "./lib/preflight.js";
 import { PROMPTS, describeCriteria } from "./lib/tasks.js";
 import { spendLine } from "./lib/llm.js";
 import { today, pct, promptName, QUEUE_NAME } from "./lib/util.js";
 
 const date = process.env.RUN_DATE || today();
 const cfg = loadConfig({ seed: date }); // the writer is picked from the run date
-const ctx = createContext(cfg);
+// Everything this run pays for is kept here: model replies and article picks. A rerun on the same
+// day (after a crash, a cancel or a provider outage) replays them for free and only pays for the rest.
+const runDir = path.join(ROOT, ".cache", `weekly-${date}`);
+fs.mkdirSync(runDir, { recursive: true });
+const ctx = createContext(cfg, { cacheFile: path.join(runDir, "calls.jsonl"), spendFile: path.join(runDir, "spend.json") });
 const { tasks, log, budget } = ctx;
 const model = cfg.model;
 const writer = cfg.writer;
@@ -77,8 +82,16 @@ const report = {
 const prices = cfg.budget.prices;
 const safety = cfg.budget.safety ?? 1.2;
 const words = (set) => (set?.length ? Math.round(set.reduce((a, x) => a + x.source.words, 0) / set.length) : 2400);
+// Stages an earlier run today already started: their paid calls replay free from the cache, so a
+// rerun doesn't re-estimate them. Anything new they need is still stopped by the check before each call.
+const stagesFile = path.join(runDir, "stages.json");
+const started = new Set(fs.existsSync(stagesFile) ? JSON.parse(fs.readFileSync(stagesFile, "utf8")) : []);
 // Estimate a stage; skip it (and record why) if it won't fit what's left.
 function fits(label, plan) {
+  if (started.has(label)) {
+    report.estimates.push({ label, replay: true });
+    return true;
+  }
   const usd = planCost(prices, plan, { observed: budget.byRole, assumed: cfg.budget.assumedOutputTokens });
   const left = budget.left;
   report.estimates.push({ label, usd: Math.round(usd * 1000) / 1000, left: Math.round(left * 1000) / 1000 });
@@ -87,9 +100,13 @@ function fits(label, plan) {
     log(`skipped ${label}: needs about $${usd.toFixed(2)}, $${left.toFixed(2)} left`);
     return false;
   }
+  started.add(label);
+  fs.writeFileSync(stagesFile, JSON.stringify([...started]));
   return true;
 }
 const scfg = { ...cfg, writers: [writer] };
+// Stop on purpose, with nothing more to spend on: preflight failed, or there is nothing to compete.
+class Halt extends Error {}
 
 // ---- 1. candidate pool -----------------------------------------------------------------------------
 
@@ -104,7 +121,8 @@ const queue = fs.existsSync(queueDir)
 // The latest earlier weekly report: its candidates that weren't picked can compete again.
 function previousReport() {
   if (!fs.existsSync(evalsDir)) return null;
-  const f = fs.readdirSync(evalsDir).filter((x) => /^\d{4}-\d{2}-\d{2}(-run\d+)?\.json$/.test(x) && x.replace(".json", "") < reportName).sort().at(-1);
+  // Earlier weeks only: a rerun today must build the same pool as the first run (and hit its cache).
+  const f = fs.readdirSync(evalsDir).filter((x) => /^\d{4}-\d{2}-\d{2}(-run\d+)?\.json$/.test(x) && x.slice(0, 10) < date).sort().at(-1);
   return f ? { file: `evals/${f}`, report: JSON.parse(fs.readFileSync(path.join(evalsDir, f), "utf8")) } : null;
 }
 const prev = cfg.search.reuse ? previousReport() : null;
@@ -137,6 +155,17 @@ function feedbackFrom(p) {
   return "EARLIER CANDIDATES AND WHAT WENT WRONG:\n\n" + parts.filter(Boolean).join("\n\n---\n\n");
 }
 
+// Article picks, saved per set so a rerun uses the same articles (and so the same cached replies).
+const picksFile = (set) => path.join(runDir, `articles-${set}.json`);
+const savedPicks = (set) => (fs.existsSync(picksFile(set)) ? JSON.parse(fs.readFileSync(picksFile(set), "utf8")) : null);
+async function prepareSet(set, n, opts = {}) {
+  const preset = savedPicks(set);
+  if (preset) log(`${set}: reusing ${preset.length} saved article picks`);
+  const out = await prepareArticles(ctx, n, existingSlugs(), { ...opts, preset });
+  fs.writeFileSync(picksFile(set), JSON.stringify(out.map((a) => ({ slug: a.slug, source: a.source, text: a.text }))));
+  return out;
+}
+
 const pool = [];
 const add = (c) => {
   const text = c.prompt.trim();
@@ -156,6 +185,24 @@ for (const c of reusable(prev)) {
 
 let search, confirm;
 let selected = null;
+let live = [];
+const sortable = (c, stage, result) => ({ n: c.n, promptLength: c.promptLength, result, objective: c[stage].objective, c });
+const confirmPlan = () => [...stages.keyPoints({ cfg: scfg, n: cfg.articles.confirm, words: 2400 }), ...stages.plain({ cfg: scfg, n: cfg.articles.confirm, words: 2400 })];
+async function runConfirm(c) {
+  if (!confirm) {
+    if (!fits(`unseen set: ${cfg.articles.confirm} answer keys and plain summaries`, confirmPlan())) return false;
+    confirm = await prepareSet("confirm", cfg.articles.confirm);
+    report.articles.confirm = confirm.map(articleRecord);
+  }
+  if (!fits(`confirm candidate ${c.n}`, stages.run({ cfg: scfg, n: confirm.length, words: words(confirm), promptTokens: Math.ceil(c.promptLength / 4) }))) return false;
+  const runs = await runPrompt(ctx, c.prompt, confirm);
+  runsCache.get(c).confirm = runs;
+  c.confirm = { judge: writer.judge.model, ...withReason(stageResult(runs, plainsOf(confirm))), runs: runs.map(keepRun) };
+  log(`#${c.n} unseen articles: ${c.confirm.targets.reason}`);
+  return true;
+}
+
+
 const runsCache = new Map(); // candidate -> { screen, full, confirm } runs
 
 // ---- per-stage scoring ------------------------------------------------------------------------------
@@ -175,18 +222,22 @@ const keepRun = (r) => ({ slug: r.slug, words: r.words, dashes: r.dashes, covere
 const articleRecord = (a) => ({ slug: a.slug, title: a.source.title, url: a.source.url, revision: a.source.revision, words: a.source.words, keyPointsModel: a.keyPointsModel, points: a.points, plain: { ...a.plain?.[writer.name], summary: a.plain?.[writer.name]?.summary } });
 
 try {
-  // ---- 2. search set ----
-  if (!fits(`search set: ${cfg.articles.search} answer keys and plain summaries`, [...stages.keyPoints({ cfg: scfg, n: cfg.articles.search, words: 2400 }), ...stages.plain({ cfg: scfg, n: cfg.articles.search, words: 2400 })]))
-    throw new BudgetExceeded("Not enough budget to prepare the search set");
-  search = await prepareArticles(ctx, cfg.articles.search, existingSlugs());
-  report.articles.search = search.map(articleRecord);
-  const screenSet = search.slice(0, cfg.articles.screen);
-  const restSet = search.slice(cfg.articles.screen);
+  // ---- 0. preflight: nothing is spent on the real work unless every check passes ----
+  // A rerun on a week whose budget is already spent stops here, before even the preflight pings.
+  if (budget.earlier > 0) log(`earlier runs today spent $${budget.earlier.toFixed(2)} of $${cfg.budget.maxUsd.toFixed(2)}; paid calls replay free`);
+  if (budget.left <= 0.01) throw new Halt(`This week's budget is spent ($${budget.usd.toFixed(2)} of $${cfg.budget.maxUsd.toFixed(2)}). Nothing more will be spent this week.`);
+  report.preflight = await preflight(ctx);
+  if (!report.preflight.ok) throw new Halt(`Preflight failed: ${report.preflight.problems.join(" ")}`);
 
-  // Fill the pool from the drafter only if it's short. Missing targets never triggers more drafting.
+  // ---- 1b. fill the pool from the drafter only if it's short (missing targets never triggers more drafting) ----
   if (pool.length < cfg.search.pool && fits("drafting", stages.draft({ cfg }))) {
+    // Drafts are saved like article picks: a rerun competes the same candidates.
+    const draftsFile = path.join(runDir, "drafts.json");
     try {
-      const drafts = await tasks.draft({ golden: golden.text, n: cfg.search.pool - pool.length, criteria: cfg.targets, feedback: feedbackFrom(prev) });
+      const drafts = fs.existsSync(draftsFile)
+        ? JSON.parse(fs.readFileSync(draftsFile, "utf8"))
+        : await tasks.draft({ golden: golden.text, n: cfg.search.pool - pool.length, criteria: cfg.targets, feedback: feedbackFrom(prev) });
+      fs.writeFileSync(draftsFile, JSON.stringify(drafts));
       for (const d of drafts) add({ ...d, source: "drafter" });
     } catch (e) {
       if (e instanceof BudgetExceeded) throw e;
@@ -200,14 +251,24 @@ try {
     const cand = { n: i + 1, prompt: c.prompt, idea: c.idea || "", source: c.source || "reused", from: c.from || null, promptLength: c.prompt.length };
     if (c.prompt.length > cfg.promptMaxChars) cand.excluded = `Too long: ${c.prompt.length} characters (limit ${cfg.promptMaxChars}).`;
     else {
-      const flagged = await tasks.moderate(c.prompt).catch(() => null);
+      const flagged = await tasks.moderate(c.prompt).catch((e) => { if (e instanceof BudgetExceeded) throw e; return null; });
       cand.moderation = flagged === null ? "error" : flagged ? "flagged" : "clean";
       if (flagged !== false) cand.excluded = `Moderation ${cand.moderation}.`;
     }
     report.candidates.push(cand);
   }
-  const live = report.candidates.filter((c) => !c.excluded);
+  live = report.candidates.filter((c) => !c.excluded);
   log(`pool: ${live.length} candidates (${report.candidates.length - live.length} excluded)`);
+  // No candidate to compete: stop before spending anything on articles.
+  if (!live.length) throw new Halt("No candidates: the pool is empty (no submissions, nothing to reuse, and the drafter produced none) or every prompt was excluded.");
+
+  // ---- 2. search set ----
+  if (!fits(`search set: ${cfg.articles.search} answer keys and plain summaries`, [...stages.keyPoints({ cfg: scfg, n: cfg.articles.search, words: 2400 }), ...stages.plain({ cfg: scfg, n: cfg.articles.search, words: 2400 })]))
+    throw new BudgetExceeded("Not enough budget to prepare the search set");
+  search = await prepareSet("search", cfg.articles.search);
+  report.articles.search = search.map(articleRecord);
+  const screenSet = search.slice(0, cfg.articles.screen);
+  const restSet = search.slice(cfg.articles.screen);
 
   // ---- 3. screen ----
   // Plain summaries re-graded by the screen judge, so style vs plain compares like with like.
@@ -230,25 +291,9 @@ try {
   }
 
   // ---- 4. finalists ----
-  const sortable = (c, stage, result) => ({ n: c.n, promptLength: c.promptLength, result, objective: c[stage].objective, c });
   const screened = live.filter((c) => c.screen).map((c) => sortable(c, "screen", { passed: c.screen.ranking.passed, distance: c.screen.ranking.distance })).sort(rank);
   screened.forEach((x, i) => (x.c.screenRank = i + 1));
   const finalists = screened.slice(0, cfg.search.finalists).map((x) => x.c);
-
-  const confirmPlan = () => [...stages.keyPoints({ cfg: scfg, n: cfg.articles.confirm, words: 2400 }), ...stages.plain({ cfg: scfg, n: cfg.articles.confirm, words: 2400 })];
-  async function runConfirm(c) {
-    if (!confirm) {
-      if (!fits(`unseen set: ${cfg.articles.confirm} answer keys and plain summaries`, confirmPlan())) return false;
-      confirm = await prepareArticles(ctx, cfg.articles.confirm, existingSlugs());
-      report.articles.confirm = confirm.map(articleRecord);
-    }
-    if (!fits(`confirm candidate ${c.n}`, stages.run({ cfg: scfg, n: confirm.length, words: words(confirm), promptTokens: Math.ceil(c.promptLength / 4) }))) return false;
-    const runs = await runPrompt(ctx, c.prompt, confirm);
-    runsCache.get(c).confirm = runs;
-    c.confirm = { judge: writer.judge.model, ...withReason(stageResult(runs, plainsOf(confirm))), runs: runs.map(keepRun) };
-    log(`#${c.n} unseen articles: ${c.confirm.targets.reason}`);
-    return true;
-  }
 
   for (const c of finalists) {
     if (!fits(`full run, candidate ${c.n}`, [...stages.rejudge({ cfg: scfg, n: screenSet.length, words: words(screenSet) }), ...stages.run({ cfg: scfg, n: restSet.length, words: words(restSet), promptTokens: Math.ceil(c.promptLength / 4) })])) break;
@@ -272,28 +317,35 @@ try {
     }
   }
 
-  // ---- 5. nobody met every target: the best measured candidate goes forward ----
-  if (!selected) {
-    const stageOf = (c) => (c.confirm ? "confirm" : c.full ? "full" : "screen");
-    const best = live
-      .filter((c) => c.screen)
-      .map((c) => {
-        const st = c[stageOf(c)];
-        const t = stageOf(c) === "screen" ? qualify(st.score, cfg.targets) : st.targets;
-        return sortable(c, stageOf(c), { passed: t.passed, distance: t.distance });
-      })
-      // Measured by the main judge beats screened only: rank full/confirm results ahead of screen ones.
-      .sort((a, b) => Number(!!b.c.full) - Number(!!a.c.full) || rank(a, b))[0];
-    if (best) {
-      selected = best.c;
-      selected.selectedBecause = "no candidate met every target; best by the deterministic ranking";
-      if (!selected.confirm && selected.full) await runConfirm(selected).catch((e) => { if (!(e instanceof BudgetExceeded)) throw e; });
-    }
-  }
 } catch (e) {
-  if (!(e instanceof BudgetExceeded)) throw e;
-  report.budgetNote = e.message;
-  log(e.message);
+  if (e instanceof Halt) {
+    report.halted = e.message;
+    log(e.message);
+  } else {
+    if (!(e instanceof BudgetExceeded)) throw e;
+    report.budgetNote = e.message;
+    log(e.message);
+  }
+}
+
+// ---- 5. nobody met every target, or spending stopped early: the best measured candidate goes forward.
+// Outside the block above on purpose: whatever stopped the search, what was already bought is used.
+if (!selected) {
+  const stageOf = (c) => (c.confirm ? "confirm" : c.full ? "full" : "screen");
+  const best = live
+    .filter((c) => c.screen)
+    .map((c) => {
+      const st = c[stageOf(c)];
+      const t = stageOf(c) === "screen" ? qualify(st.score, cfg.targets) : st.targets;
+      return sortable(c, stageOf(c), { passed: t.passed, distance: t.distance });
+    })
+    // Measured by the main judge beats screened only: rank full/confirm results ahead of screen ones.
+    .sort((a, b) => Number(!!b.c.full) - Number(!!a.c.full) || rank(a, b))[0];
+  if (best) {
+    selected = best.c;
+    selected.selectedBecause = report.budgetNote ? "spending stopped early; best candidate measured so far, by the deterministic ranking" : "no candidate met every target; best by the deterministic ranking";
+    if (!selected.confirm && selected.full) await runConfirm(selected).catch((e) => { if (!(e instanceof BudgetExceeded)) throw e; });
+  }
 }
 
 // ---- 6. challenger, fight card, publication, quiz content ----------------------------------------
@@ -330,11 +382,6 @@ if (selected) {
     targets: final.targets,
     score: final.score,
   };
-  writeText(`prompts/${model}/${id}.md`, selected.prompt);
-  writeJSON(`prompts/${model}/active.json`, [id]);
-  const decideOn = new Date(Date.parse(date) + 7 * 864e5).toISOString().slice(0, 10);
-  writeJSON(`prompts/${model}/trial.json`, { challenger: id, started: date, decideOn, writer: writer.name, source: reportPath });
-
   // Golden on the same unseen articles, for the fight card only.
   let goldenConfirm = null;
   if (confirm && fits("golden on the unseen set (fight card only)", stages.run({ cfg: scfg, n: confirm.length, words: words(confirm), promptTokens: Math.ceil(golden.text.length / 4) }))) {
@@ -359,33 +406,65 @@ if (selected) {
     gRuns = [...goldenConfirm];
     cRuns = [...challengerConfirm];
   }
-  const extra = Math.max(0, cfg.articles.quiz - quiz.length);
-  if (extra && fits(`quiz: ${extra} more articles`, stages.quiz({ cfg: scfg, n: extra, words: 2400, promptTokens: 300 }))) {
-    await upToBudget(
+  // Publication checks drop any article where either summary makes something up, so quiz articles are
+  // added in rounds until enough pass: the first round fills the quiz, later rounds top up the
+  // shortfall (twice over). Each round is estimated first; quiz articles cost about half a cent each.
+  const want = cfg.articles.quizTarget ?? 12;
+  const asked = [];
+  const pubResults = [];
+  let pubChecker = null;
+  async function publishBatch(articles, g, c) {
+    if (!articles.length) return;
+    const pub = await upToBudget(publicationChecks(ctx, articles, [{ promptId: golden.id, runs: g }, { promptId: id, runs: c }]), () => ({ passing: [], results: [] }));
+    pubChecker ||= pub.checker;
+    pubResults.push(...pub.results);
+    const ok = await upToBudget(addQuestions(ctx, pub.passing, [g, c]), () => pub.passing.filter((a) => a.question));
+    asked.push(...ok);
+  }
+  await publishBatch(quiz, gRuns, cRuns);
+  for (let round = 1; round <= 3 && asked.length < want; round++) {
+    const n = round === 1 ? Math.max(0, cfg.articles.quiz - quiz.length) : Math.max(6, (want - asked.length) * 2);
+    if (!n || !fits(`quiz round ${round}: ${n} articles`, stages.quiz({ cfg: scfg, n, words: 2400, promptTokens: 300 }))) break;
+    const got = await upToBudget(
       (async () => {
-        const more = await prepareArticles(ctx, extra, existingSlugs(), { baseline: false });
+        const more = await prepareSet(`quiz-${round}`, n, { baseline: false });
         const [g, c] = await Promise.all([runPrompt(ctx, golden.text, more, { judge: false }), runPrompt(ctx, selected.prompt, more, { judge: false })]);
-        quiz = [...quiz, ...more];
-        gRuns = [...gRuns, ...g];
-        cRuns = [...cRuns, ...c];
+        gRuns.push(...g);
+        cRuns.push(...c);
+        return { more, g, c };
       })(),
       () => null
     );
+    if (!got) break;
+    await publishBatch(got.more, got.g, got.c);
   }
-  const pub = await upToBudget(publicationChecks(ctx, quiz, [{ promptId: golden.id, runs: gRuns }, { promptId: id, runs: cRuns }]), () => ({ passing: [], results: [], skipped: true }));
-  report.publication = { rules: cfg.publication, checker: pub.checker?.model, results: pub.results, published: pub.passing.map((a) => a.slug) };
-  const asked = await upToBudget(addQuestions(ctx, pub.passing, [gRuns, cRuns]), () => pub.passing.filter((a) => a.question));
-  writeArticles(asked, { [golden.id]: runsBySlug(gRuns), [id]: runsBySlug(cRuns) });
-  if (asked.length < 5) {
-    autoMerge = false; // too little quiz content to run a trial on: leave it for a human
-    report.warning = `Only ${asked.length} quiz articles passed the publication checks and got a question.`;
+  report.publication = { rules: cfg.publication, checker: pubChecker?.model, results: pubResults, published: asked.map((a) => a.slug), wanted: want };
+
+  // Activate only with enough quiz content: the quiz serves an article only if it has both prompts'
+  // summaries, so a challenger without content would empty the quiz for everyone.
+  const minQuiz = cfg.articles.minQuiz ?? 5;
+  if (asked.length >= minQuiz) {
+    writeArticles(asked, { [golden.id]: runsBySlug(gRuns), [id]: runsBySlug(cRuns) });
+    writeText(`prompts/${model}/${id}.md`, selected.prompt);
+    writeJSON(`prompts/${model}/active.json`, [id]);
+    const decideOn = new Date(Date.parse(date) + 7 * 864e5).toISOString().slice(0, 10);
+    writeJSON(`prompts/${model}/trial.json`, { challenger: id, started: date, decideOn, writer: writer.name, source: reportPath });
+  } else {
+    // Picked, but not ready: nothing is activated or published. A rerun today replays every paid call
+    // from the cache and finishes the quiz content.
+    report.outcome = "pending";
+    report.challenger.pending = `Only ${asked.length} of the ${minQuiz} quiz articles needed are ready${report.budgetNote ? ` (${report.budgetNote})` : ""}. Rerun to finish: paid work is replayed free.`;
+    autoMerge = false;
+    writeJSON(`prompts/${model}/active.json`, []);
   }
 } else {
   writeJSON(`prompts/${model}/active.json`, []);
 }
 
 // Closest unpicked candidates get a loser file (new ones only: reused prompts have one already).
-const ordered = report.candidates.filter((c) => !c.selected && !c.excluded && c.screen && !c.from).sort((a, b) => (a.screenRank ?? 99) - (b.screenRank ?? 99)).slice(0, 3);
+// Only once the week is settled: a pending run will be rerun, and must see the same pool.
+const settled = report.outcome === "challenger";
+const ordered = (settled ? report.candidates : []).filter((c) => !c.selected && !c.excluded && c.screen && !c.from).sort((a, b) => (a.screenRank ?? 99) - (b.screenRank ?? 99)).slice(0, 3);
 let nextId = Number(nextPromptId(model).slice(2));
 for (const c of ordered) {
   const st = c.full || c.screen;
@@ -394,9 +473,11 @@ for (const c of ordered) {
   const table = `| Measured on | Key points kept | Shorter than plain | Unsupported | Em dashes | AI-style (plain) |\n|---|---|---|---|---|---|\n| ${st.score.n} articles (${c.full ? "full" : "screen"}) | ${pct(st.score.coverage)} | ${pct(st.score.compression)} | ${st.score.unsupported} | ${st.score.dashes} | ${st.score.style} (${st.score.plainStyle ?? "n/a"}) |`;
   writeLoser(model, { id: c.loserId, date, by: c.source?.startsWith("prompts/queue/") ? path.basename(c.source, ".md").match(QUEUE_NAME)?.[1] : null, stage: `eval (${c.full ? "full" : "screen"})`, reason: `Not picked. ${t.reason || reasonOf(t)}`, table, prompt: c.prompt, report: reportPath, models: { writer: writer.model, judge: c.full ? writer.judge.model : writer.screenJudge.model } });
 }
-for (const q of tested) fs.rmSync(path.join(ROOT, q), { force: true });
+if (settled) for (const q of tested) fs.rmSync(path.join(ROOT, q), { force: true });
 
-report.usd = Math.round(budget.usd * 1000) / 1000;
+report.usd = Math.round(budget.usd * 1000) / 1000; // this week's total, earlier runs included
+report.usdEarlierRuns = Math.round(budget.earlier * 1000) / 1000;
+report.cachedCalls = budget.cached;
 report.byModel = budget.byModel;
 report.byRole = budget.byRole;
 report.autoMerge = autoMerge;
@@ -415,18 +496,23 @@ const fmtMargin = (key, m) => {
 const LABEL = { keyPointCoverage: "Key points kept", compression: "Shorter than plain", unsupported: "Unsupported claims", emDashes: "Em dashes", style: "AI-style phrases" };
 const targetsTable = (t) => Object.entries(t.margins).map(([k, m]) => `| ${LABEL[k] || k} | ${fmtMargin(k, m)} |`).join("\n");
 
-const title = selected
+const title = report.outcome === "pending"
+  ? `Weekly eval ${date}: challenger picked but not ready (rerun to finish)`
+  : selected
   ? `Weekly eval ${date}: challenger prompt ${promptName(report.challenger.id)}${report.challenger.metAllTargets ? "" : " (misses some targets)"}`
-  : `Weekly eval ${date}: no challenger (no candidates)`;
+  : `Weekly eval ${date}: no challenger (${report.halted ? report.halted.split(":")[0].toLowerCase() : report.budgetNote ? "stopped: " + report.budgetNote : "no candidates"})`;
 const decisionFile = path.join(ROOT, ".cache/decision.json");
 const decision = fs.existsSync(decisionFile) ? JSON.parse(fs.readFileSync(decisionFile, "utf8")) : null;
 const fullTitle = decision && decision.outcome !== "none" ? `${decision.title}. ${title}` : title;
 
 let body = decision?.body ? decision.body + "\n" : "";
 body += `## ${title}\n\n`;
+if (report.halted) body += `**Stopped before spending on the search:** ${report.halted}\n\n`;
+if (report.budgetNote) body += `**Stopped spending:** ${report.budgetNote}. Everything measured before that is below, and a rerun today replays it for free.\n\n`;
 body += `Writer this week: **${writer.name}** (\`${writer.model}\`${writer.effort ? `, effort ${writer.effort}` : ""}), picked ${cfg.writerPick.method}${cfg.writerPick.seed ? ` from "${cfg.writerPick.seed}"` : ""}. Judged by \`${writer.judge.model}\` (screening: \`${writer.screenJudge.model}\`), answer keys by \`${writer.keyPoints.model}\`.\n\n`;
 if (selected) {
   const c = report.challenger;
+  if (c.pending) body += `**Not activated yet:** ${c.pending}\n\n`;
   body += `**Why this one:** ${c.selectedBecause}. Measured on ${c.measuredOn}.\n\n`;
   body += `| Target | Result |\n|---|---|\n${targetsTable(c.targets)}\n\n`;
   if (!c.metAllTargets) body += `Missed: ${c.targets.reason}\n\n`;

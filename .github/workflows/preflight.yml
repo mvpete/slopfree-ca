@@ -1,0 +1,39 @@
+name: preflight
+
+# The day before the weekly run: check every provider, key, spending limit and the week's estimated
+# cost, for a fraction of a cent. If anything is wrong, open an issue so it can be fixed before Friday.
+on:
+  schedule:
+    - cron: "0 13 * * 4" # Thursdays 13:00 UTC, a day before weekly-topics
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+
+      - name: Preflight (both writers)
+        id: pf
+        run: node scripts/preflight.js --all-writers
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+      - name: Open an issue
+        if: failure() && steps.pf.conclusion == 'failure'
+        run: |
+          gh issue create \
+            --title "Preflight failed: Friday's weekly run would not get far" \
+            --body "The preflight check found a problem. See ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} for what failed (a provider key, a spending limit, a model, or the week's estimated cost)."
+        env:
+          GH_TOKEN: ${{ github.token }}

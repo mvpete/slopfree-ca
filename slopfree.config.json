@@ -40,6 +40,8 @@
     "screen": 3,
     "confirm": 6,
     "quiz": 24,
+    "quizTarget": 12,
+    "minQuiz": 5,
     "minWords": 1500,
     "maxWords": 3000,
     "maxKeyPoints": 30

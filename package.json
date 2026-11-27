@@ -13,7 +13,8 @@
     "eval:golden": "node scripts/eval-golden.js",
     "weekly": "node scripts/weekly-topics.js",
     "verify-pr": "node scripts/verify-pr.js",
-    "principles": "node scripts/render-principles.js"
+    "principles": "node scripts/render-principles.js",
+    "preflight": "node scripts/preflight.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.8.0"

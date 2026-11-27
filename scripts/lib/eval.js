@@ -1,19 +1,26 @@
 // Shared eval steps: prepare articles (answer key + plain summary), run a prompt, re-grade, add quiz
 // questions. One writer per run (cfg.writer), graded by the other model family.
 import { createWiki } from "./wiki.js";
-import { createTasks, createFakeTasks } from "./tasks.js";
+import { createTasks } from "./tasks.js";
 import { createLLM, createBudget, BudgetExceeded } from "./llm.js";
+import { createFakeClients, createFakeWiki } from "./fake.js";
+import fs from "node:fs";
 import { pool } from "./util.js";
 import { keyPointsFor } from "./config.js";
 
-export function createContext(cfg) {
-  const budget = createBudget(cfg.budget.maxUsd, cfg.budget.prices);
-  const tasks = cfg.dryRun
-    ? createFakeTasks(cfg)
-    : createTasks(cfg, createLLM({ budget, openaiKey: process.env.OPENAI_API_KEY, anthropicKey: process.env.ANTHROPIC_API_KEY }));
-  const wiki = createWiki(cfg.wikipedia);
+// cacheFile: replies already paid for are replayed from it, free (a rerun never pays twice).
+// DRY_RUN=1 swaps in fake model clients behind the real tasks; FAKE_WIKI=1 also fakes Wikipedia.
+// spendFile: this week's running total, so reruns share one cap.
+export function createContext(cfg, { cacheFile = process.env.LLM_CACHE || null, spendFile = null } = {}) {
+  const spent = spendFile && fs.existsSync(spendFile) ? JSON.parse(fs.readFileSync(spendFile, "utf8")).usd || 0 : 0;
+  const onSpend = spendFile ? (usd) => fs.writeFileSync(spendFile, JSON.stringify({ usd, updated: new Date().toISOString() })) : null;
+  const budget = createBudget(cfg.budget.maxUsd, cfg.budget.prices, { assumed: cfg.budget.assumedOutputTokens, spent, onSpend });
+  const clients = cfg.dryRun ? createFakeClients(budget) : {};
+  const llm = createLLM({ budget, openaiKey: process.env.OPENAI_API_KEY, anthropicKey: process.env.ANTHROPIC_API_KEY, cacheFile, clients });
+  const tasks = createTasks(cfg, llm);
+  const wiki = process.env.FAKE_WIKI === "1" ? createFakeWiki() : createWiki(cfg.wikipedia);
   const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
-  return { cfg, budget, tasks, wiki, log };
+  return { cfg, budget, tasks, wiki, log, llm };
 }
 
 // Pick n articles and prepare them: an answer key (from the judge's family) and the writer's plain
@@ -22,12 +29,14 @@ export function createContext(cfg) {
 //   { gradePlain: false }         answer key + plain summaries, words only
 //   { baseline: false }           nothing extra: quiz-only articles (older scripts use this name)
 //   { titles: [...] }             these articles first (reusing an earlier run's), then random ones
+//   { preset: [...] }             exactly these article objects (a rerun's saved picks): no fetching
 // article.plain = { <writer name>: plain summary }; article.baseline = the first writer's, for older code.
-export async function prepareArticles(ctx, n, exclude, { writers = ctx.cfg.writers, baseline = true, keyPoints = baseline, gradePlain = baseline, titles = [] } = {}) {
+export async function prepareArticles(ctx, n, exclude, { writers = ctx.cfg.writers, baseline = true, keyPoints = baseline, gradePlain = baseline, titles = [], preset = null } = {}) {
   const { cfg, wiki, tasks, log } = ctx;
   const a0 = cfg.articles;
   const wanted = [];
-  for (const t of titles) {
+  if (preset) for (const a of preset) { exclude.add(a.slug); wanted.push({ slug: a.slug, source: a.source, text: a.text }); }
+  for (const t of preset ? [] : titles) {
     if (wanted.length >= n) break;
     const art = await wiki.fetchArticle(t, { maxWords: a0.maxWords }).catch(() => null);
     if (art && !exclude.has(art.slug)) { exclude.add(art.slug); wanted.push(art); }
