@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-export function makeRoot({ queue = [], previous = null } = {}) {
+const FENCE = "`".repeat(3);
+
+export function makeRoot({ queue = [], previous = null, losers = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopfree-test-"));
   const p = (rel) => path.join(root, rel);
   fs.mkdirSync(p("prompts/openai/losers"), { recursive: true });
@@ -19,6 +21,7 @@ export function makeRoot({ queue = [], previous = null } = {}) {
   fs.writeFileSync(p("prompts/openai/p-0001.md"), "Golden test prompt: give the reader the essentials in as few words as possible.");
   fs.writeFileSync(p("prompts/openai/active.json"), "[]");
   queue.forEach((text, i) => fs.writeFileSync(p(`prompts/queue/tester${i}-2026-11-2${i}.md`), text));
+  losers.forEach((text, i) => fs.writeFileSync(p(`prompts/openai/losers/p-000${i + 2}.md`), `# Prompt ${i + 2}: close but no cigar\n\n## Prompt\n\n${FENCE}text\n${text}\n${FENCE}\n`));
   if (previous) fs.writeFileSync(p(`evals/${previous.name}.json`), JSON.stringify(previous.report));
   return root;
 }

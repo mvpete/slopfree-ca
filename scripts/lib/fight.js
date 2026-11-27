@@ -100,7 +100,6 @@ export function renderFight(data, { nav }) {
         </div>`;
   }).join("\n        ");
 
-  const record = g.defences === 1 ? "1 defence" : `${g.defences} defences`;
   const measuredNote = data.measured
     ? `Both prompts on the same ${data.measured.articles} unseen articles, written by <code>${esc(data.measured.writer)}</code> and judged by <code>${esc(data.measured.judge)}</code>.`
     : "No scores this week: the two prompts weren't measured on the same articles. Numbers show as – until they are.";
@@ -111,7 +110,7 @@ export function renderFight(data, { nav }) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Slopfree Fight Card</title>
-  <meta name="description" content="This week's golden prompt and challenger, side by side: days as golden, record, and scores.">
+  <meta name="description" content="The golden prompt and this week's challenger, side by side: the tale of the tape.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#34302A">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -128,40 +127,19 @@ export function renderFight(data, { nav }) {
     <div class="wrap">
       <p class="eyebrow">Fight card</p>
       <h1 class="ex-title">${c ? `Prompt ${esc(g.name)} vs prompt ${esc(c.name)}.` : `Prompt ${esc(g.name)} holds the title.`}</h1>
-      <p class="small">${c ? `Readers decide${c.decideOn ? ` on ${fmtDate(c.decideOn)}` : ""}. <a href="./#quiz">Take the quiz</a> to vote with your reading.` : "No challenger this week."}</p>
+      <p class="small">${c ? `Readers decide. <a href="./#quiz">Take the quiz</a> to vote with your reading.` : "No challenger this week."}</p>
     </div>
     <div class="wrap fc">
-      <div class="fc-corners">
-        <section class="fc-corner fc-golden" aria-label="Golden">
-          <p class="fc-tag">Champion</p>
-          <h2>Prompt ${esc(g.name)}</h2>
-          <p class="fc-days"><strong data-since="${esc(g.since || "")}">${g.days ?? "–"}</strong> day${g.days === 1 ? "" : "s"} as golden</p>
-          <p class="fc-meta">${g.since ? `Golden since ${fmtDate(g.since)}` : "–"} · ${record}</p>
-        </section>
-        <div class="fc-vs" aria-hidden="true">vs</div>
-        <section class="fc-corner fc-challenger" aria-label="Challenger">
-          <p class="fc-tag">Challenger</p>
-          <h2>${c ? `Prompt ${esc(c.name)}` : "–"}</h2>
-          <p class="fc-days"><strong data-until="${esc(c?.decideOn || "")}">${c?.daysLeft ?? "–"}</strong> day${c?.daysLeft === 1 ? "" : "s"} until the decision</p>
-          <p class="fc-meta">${c?.started ? `In the ring since ${fmtDate(c.started)}` : "–"}</p>
-        </section>
-      </div>
-
       <div class="fc-tape" role="table" aria-label="Tale of the tape">
         <div class="fc-row fc-head"><span>Prompt ${esc(g.name)}</span><span class="fc-label">Tale of the tape</span><span>${c ? `Prompt ${esc(c.name)}` : "–"}</span></div>
+        <div class="fc-row">
+          <span class="fc-val fc-edge" data-since="${esc(g.since || "")}">${g.days ?? "–"}</span>
+          <span class="fc-label">Days as golden</span>
+          <span class="fc-val">${c ? "0" : "–"}</span>
+        </div>
         ${tape}
       </div>
       <p class="small">${measuredNote} Gold marks the better number.</p>
-
-      <div class="fc-prompts">
-        <details class="fc-prompt"><summary>Prompt ${esc(g.name)}, the golden prompt</summary><pre><code>${esc(g.text)}</code></pre></details>
-        ${c ? `<details class="fc-prompt"><summary>Prompt ${esc(c.name)}, the challenger</summary><pre><code>${esc(c.text)}</code></pre></details>` : ""}
-      </div>
-
-      ${g.bouts.length ? `<h2 class="fc-h">Golden's record</h2>
-      <ul class="fc-bouts">
-        ${g.bouts.map((b) => `<li><span>${fmtDate(b.date)}</span> vs prompt ${esc(promptName(b.challenger))}: ${esc(b.outcome === "win" ? "lost the title" : b.outcome === "thin" ? "kept the title (not enough answers)" : "kept the title")}</li>`).join("\n        ")}
-      </ul>` : ""}
     </div>
   </main>
   <footer class="footer">
@@ -175,7 +153,6 @@ export function renderFight(data, { nav }) {
       var today = new Date(); today = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
       var days = function (a, b) { return Math.max(0, Math.floor((b - a) / 864e5)); };
       document.querySelectorAll("[data-since]").forEach(function (el) { var d = Date.parse(el.dataset.since); if (d) el.textContent = days(d, today); });
-      document.querySelectorAll("[data-until]").forEach(function (el) { var d = Date.parse(el.dataset.until); if (d) el.textContent = days(today, d); });
     })();
   </script>
 </body>

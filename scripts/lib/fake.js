@@ -14,6 +14,7 @@ import { slugify, wordCount } from "./util.js";
 const hash = (s) => [...String(s)].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 7);
 export const FILLER = "In this context, it is also worth noting here that ";
 const MADE_UP = "Historians also agree this was the first of its kind.";
+const PUBFAIL_MARK = String.fromCharCode(0x200b); // zero-width space: changes no word count or measure
 const sentencesOf = (t) => t.replace(/\n+/g, " ").split(/(?<=[.!?])\s+/).filter((s) => s.length > 40);
 const tokens = (s) => Math.ceil(String(s ?? "").length / 4);
 
@@ -24,6 +25,10 @@ function splitSummarizeUser(user) {
   const cut = body.indexOf("\n\n");
   return cut >= 0 ? { article: body.slice(0, cut), postfix: body.slice(cut + 2) } : { article: body, postfix: null };
 }
+
+// What a prompt does in the fake writer (FAKE_QUALITY=mixed): 0 meets every target, 1 drops points,
+// 2 keeps the filler, 3 makes something up. Exported so tests can pick prompts by behaviour.
+export const fakeKind = (postfix) => hash(postfix) % 4;
 
 export function createFakeClients(budget, env = process.env) {
   let paid = 0;
@@ -47,15 +52,18 @@ export function createFakeClients(budget, env = process.env) {
   // FAKE_MADEUP_RATE: this share of prompted summaries also makes something up (publication-check tests).
   const madeUpRate = Number(env.FAKE_MADEUP_RATE) || 0;
   function summarize(user) {
-    const s = summarize0(user);
+    let s = summarize0(user);
     const { postfix } = splitSummarizeUser(user);
+    // A prompt containing PUBFAIL makes one thing up in every summary, so none can be published.
+    // (marked with a zero-width space, so word counts and every other measure are unchanged)
+    if (postfix && postfix.includes("PUBFAIL")) s += PUBFAIL_MARK;
     return postfix && madeUpRate && (hash(user) % 1000) / 1000 < madeUpRate ? `${s} ${MADE_UP}` : s;
   }
   function summarize0(user) {
     const { article, postfix } = splitSummarizeUser(user);
     const all = sentencesOf(article).slice(0, 30);
     if (!postfix) return all.map((s) => FILLER + s).join(" ");
-    const kind = mode === "all" ? 0 : mode === "none" ? 1 : hash(postfix) % 4;
+    const kind = mode === "all" ? 0 : mode === "none" ? 1 : fakeKind(postfix);
     if (kind === 0) return all.join(" "); // every point, no filler: meets every target
     if (kind === 1) return all.filter((_, i) => i % 5 < 3).join(" "); // drops 40% of the points
     if (kind === 2) return all.map((s) => FILLER + s).join(" ").slice(0, -1) + "."; // keeps the filler
@@ -66,7 +74,7 @@ export function createFakeClients(budget, env = process.env) {
     const points = (opts.shared.split("\nKEY POINTS:\n")[1] || "").split("\n").filter(Boolean).map((l) => l.replace(/^\d+\.\s*/, ""));
     const summary = opts.user.replace(/^SUMMARY:\n/, "");
     const covered = points.map((p, i) => (summary.includes(p) ? i + 1 : null)).filter(Boolean);
-    const unsupported = summary.split(MADE_UP).length - 1;
+    const unsupported = summary.split(MADE_UP).length - 1 + (summary.includes(PUBFAIL_MARK) ? 1 : 0);
     const style = summary.split(FILLER).length - 1;
     return { covered, unsupported: Array(unsupported).fill(MADE_UP), style: Array(style).fill("worth noting") };
   }

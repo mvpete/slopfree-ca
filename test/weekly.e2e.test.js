@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { makeRoot, runWeekly, checkout, rerunFrom, read, exists } from "./helpers/weekly-root.js";
 import { measure, qualify } from "../scripts/lib/qualify.js";
 import { recheckV2 } from "../scripts/lib/recheck.js";
+import { fakeKind } from "../scripts/lib/fake.js";
 import path from "node:path";
 
 const repoOf = (root) => ({ json: (rel) => read(root, rel), exists: (rel) => exists(root, rel), text: (rel) => fs.readFileSync(path.join(root, rel), "utf8") });
@@ -143,13 +144,37 @@ test("a clean run, rerun from the same checkout: same pick, almost nothing paid 
   assert.ok(b.report.usd - a.report.usd < 0.05, `the rerun cost $${(b.report.usd - a.report.usd).toFixed(3)} (only the preflight pings)`);
 });
 
-test("the drafter breaks and the pool is empty: stop before spending on articles", () => {
+test("the drafter breaks and nothing is queued: the losers archive competes, and one wins", () => {
+  const root = makeRoot({ losers: ["Archived one: lead with the answer and keep every fact.", "Archived two: plain words, short sentences, nothing made up."] });
+  const r = runWeekly(root, { FAKE_DRAFTER: "broken", FAKE_QUALITY: "all" });
+  const c = assertChallenger(root, r);
+  assert.equal(c.source, "archive");
+  assert.ok(r.report.drafterError, "the drafter failure is recorded");
+  assert.equal(r.report.candidates.filter((x) => x.source === "archive").length, 2);
+});
+
+test("the drafter works but the pool is short: the archive tops it up", () => {
+  const root = makeRoot({ losers: ["Archived one: lead with the answer and keep every fact."] });
+  const r = runWeekly(root, { POOL: "12" });
+  assertChallenger(root, r);
+  assert.ok(r.report.candidates.length >= 12 || r.report.candidates.some((x) => x.source === "archive"));
+});
+
+test("no prompt exists anywhere (empty archive, broken drafter): a real stop, nothing spent on articles", () => {
   const root = makeRoot();
   const r = runWeekly(root, { FAKE_DRAFTER: "broken" });
   assert.equal(r.outputs.outcome, "none");
   assert.match(r.report.halted, /No candidates/);
   assert.equal(r.report.articles.search.length, 0, "no articles were paid for");
   assert.ok(r.report.usd < 0.05);
+});
+
+test("every available prompt is flagged, archive included: a real stop (safety is mandatory)", () => {
+  const root = makeRoot({ losers: ["Archived prompt."] });
+  const r = runWeekly(root, { FAKE_FLAG: "prompts" });
+  assert.equal(r.outputs.outcome, "none");
+  assert.ok(r.report.candidates.length > 0 && r.report.candidates.every((c) => c.excluded));
+  assert.equal(r.report.articles.search.length, 0);
 });
 
 test("the drafter breaks but there are submissions: they compete and one wins", () => {
@@ -234,4 +259,31 @@ test("many summaries make something up: quiz articles are topped up until enough
   const left = new Set(pub.results.filter((x) => !x.pass).map((x) => x.slug));
   for (const slug of pub.published) assert.ok(!left.has(slug));
   for (const slug of left) assert.ok(!exists(root, `content/articles/${slug}`), `${slug} must not be published`);
+});
+
+// Prompt texts that the fake writer treats a given way (see fakeKind).
+const promptOfKind = (kind, base) => {
+  for (let i = 0; ; i++) if (fakeKind(`${base} ${i}.`) === kind) return `${base} ${i}.`;
+};
+
+test("the pick can't be published: the next-best candidate takes the slot", () => {
+  // PUBFAIL makes one thing up per summary: it still ranks first (one small miss), but no quiz article
+  // can carry it. The other prompt misses coverage but publishes cleanly.
+  const bad = promptOfKind(0, "PUBFAIL");
+  const good = promptOfKind(1, "A clean prompt that drops some points");
+  const root = makeRoot({ queue: [bad, good] });
+  const r = runWeekly(root, { FAKE_DRAFTER: "broken" });
+  const c = assertChallenger(root, r);
+  assert.equal(c.prompt, good, "the unpublishable pick was passed over");
+  assert.equal(r.report.alternates.length, 1);
+  assert.match(r.report.alternates[0].why, /publication check/);
+  assert.match(c.selectedBecause, /couldn't get enough quiz articles past the publication check/);
+});
+
+test("nothing can be published, by anyone: pending, nothing activated", () => {
+  const root = makeRoot({ queue: [promptOfKind(0, "PUBFAIL one"), promptOfKind(0, "PUBFAIL two")] });
+  const r = runWeekly(root, { FAKE_DRAFTER: "broken" });
+  assert.equal(r.outputs.outcome, "pending");
+  assert.deepEqual(read(root, "prompts/openai/active.json"), []);
+  assert.equal(r.report.alternates.length, 2);
 });

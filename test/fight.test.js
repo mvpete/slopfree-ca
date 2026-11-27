@@ -36,9 +36,11 @@ test("no shared measurement: every score is a dash", () => {
   assert.equal(d.golden.stats, null);
   assert.equal(d.challenger.stats, null);
   const html = renderFight(d, { nav: "<nav></nav>" });
-  const vals = [...html.matchAll(/class="fc-val[^"]*">([^<]*)</g)].map((m) => m[1]);
-  assert.ok(vals.length >= 10 && vals.every((v) => v === "–"), vals.join(" "));
+  const vals = [...html.matchAll(/class="fc-val[^"]*"[^>]*>([^<]*)</g)].map((m) => m[1]);
+  assert.deepEqual(vals.slice(0, 2), ["8", "0"], "days as golden: golden vs challenger");
+  assert.ok(vals.length >= 12 && vals.slice(2).every((v) => v === "–"), vals.join(" "));
   assert.match(html, /No scores this week/);
+  assert.doesNotMatch(html, /until the decision/, "no countdown");
 });
 
 test("with a weekly report that measured both: real numbers, and the better one marked", () => {

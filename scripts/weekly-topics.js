@@ -166,6 +166,22 @@ async function prepareSet(set, n, opts = {}) {
   return out;
 }
 
+// The losers archive: prompts/<model>/losers/<id>.md, each holding its prompt in a ```text block.
+function archived() {
+  const dir = path.join(ROOT, `prompts/${model}/losers`);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((x) => /^p-\d+\.md$/.test(x))
+    .sort()
+    .reverse()
+    .map((x) => {
+      const m = fs.readFileSync(path.join(dir, x), "utf8").match(/```text\n([\s\S]*?)\n```/);
+      return m ? { prompt: m[1].trim(), idea: `From the losers archive (${x.replace(".md", "")})`, source: "archive", from: { archive: `prompts/${model}/losers/${x}` } } : null;
+    })
+    .filter((c) => c && c.prompt && !knownTexts.has(c.prompt));
+}
+
 const pool = [];
 const add = (c) => {
   const text = c.prompt.trim();
@@ -233,22 +249,27 @@ try {
   if (pool.length < cfg.search.pool && fits("drafting", stages.draft({ cfg }))) {
     // Drafts are saved like article picks: a rerun competes the same candidates.
     const draftsFile = path.join(runDir, "drafts.json");
-    try {
-      const drafts = fs.existsSync(draftsFile)
-        ? JSON.parse(fs.readFileSync(draftsFile, "utf8"))
-        : await tasks.draft({ golden: golden.text, n: cfg.search.pool - pool.length, criteria: cfg.targets, feedback: feedbackFrom(prev) });
+    const want = cfg.search.pool - pool.length;
+    let drafts = fs.existsSync(draftsFile) ? JSON.parse(fs.readFileSync(draftsFile, "utf8")) : null;
+    // One retry: a bad reply shouldn't cost the week its fresh candidates.
+    for (let attempt = 1; !drafts && attempt <= 2; attempt++) {
+      try {
+        drafts = await tasks.draft({ golden: golden.text, n: want, criteria: cfg.targets, feedback: feedbackFrom(prev) });
+      } catch (e) {
+        if (e instanceof BudgetExceeded) throw e;
+        log(`drafter failed (try ${attempt} of 2): ${e.message}`);
+        report.drafterError = e.message;
+      }
+    }
+    if (drafts) {
       fs.writeFileSync(draftsFile, JSON.stringify(drafts));
       for (const d of drafts) add({ ...d, source: "drafter" });
-    } catch (e) {
-      if (e instanceof BudgetExceeded) throw e;
-      log(`drafter failed: ${e.message}`);
-      report.drafterError = e.message;
     }
   }
 
   // Content safety on the prompt text itself: flagged prompts never compete.
-  for (const [i, c] of pool.entries()) {
-    const cand = { n: i + 1, prompt: c.prompt, idea: c.idea || "", source: c.source || "reused", from: c.from || null, promptLength: c.prompt.length };
+  async function enter(c) {
+    const cand = { n: report.candidates.length + 1, prompt: c.prompt, idea: c.idea || "", source: c.source || "reused", from: c.from || null, promptLength: c.prompt.length };
     if (c.prompt.length > cfg.promptMaxChars) cand.excluded = `Too long: ${c.prompt.length} characters (limit ${cfg.promptMaxChars}).`;
     else {
       const flagged = await tasks.moderate(c.prompt).catch((e) => { if (e instanceof BudgetExceeded) throw e; return null; });
@@ -257,10 +278,23 @@ try {
     }
     report.candidates.push(cand);
   }
+  for (const c of pool) await enter(c);
+
+  // Still short of a full pool (no submissions, nothing to reuse, the drafter failed, or prompts were
+  // excluded)? Fill it from the losers archive, newest first: prompts that already went through the
+  // eval. The week competes the most viable prompts there are; it never stops for lack of them.
+  const usable = () => report.candidates.filter((c) => !c.excluded).length;
+  if (usable() < cfg.search.pool) {
+    for (const c of archived()) {
+      if (usable() >= cfg.search.pool) break;
+      if (report.candidates.some((x) => x.prompt === c.prompt)) continue;
+      await enter(c);
+    }
+  }
   live = report.candidates.filter((c) => !c.excluded);
   log(`pool: ${live.length} candidates (${report.candidates.length - live.length} excluded)`);
   // No candidate to compete: stop before spending anything on articles.
-  if (!live.length) throw new Halt("No candidates: the pool is empty (no submissions, nothing to reuse, and the drafter produced none) or every prompt was excluded.");
+  if (!live.length) throw new Halt("No candidates: no submission, earlier candidate, draft or archived prompt could compete (every one was excluded, or none exist).");
 
   // ---- 2. search set ----
   if (!fits(`search set: ${cfg.articles.search} answer keys and plain summaries`, [...stages.keyPoints({ cfg: scfg, n: cfg.articles.search, words: 2400 }), ...stages.plain({ cfg: scfg, n: cfg.articles.search, words: 2400 })]))
@@ -364,9 +398,93 @@ function writeArticles(articles, promptRuns) {
 const upToBudget = (p, fallback) => p.catch((e) => { if (e instanceof BudgetExceeded) { log(`cut short: ${e.message}`); report.skipped.push({ label: "cut short", note: e.message }); return fallback(); } throw e; });
 
 let autoMerge = true;
-if (selected) {
-  const id = nextPromptId(model);
+const minQuiz = cfg.articles.minQuiz ?? 5;
+const want = cfg.articles.quizTarget ?? 12;
+const stopped = () => !!report.budgetNote || report.skipped.some((x) => x.label === "cut short");
+
+// The pick first, then the other measured candidates in ranked order: alternates, if the pick's
+// summaries keep failing the publication check.
+const order = (() => {
+  if (!selected) return [];
+  const stageOf = (c) => (c.confirm ? "confirm" : c.full ? "full" : "screen");
+  const rest = live
+    .filter((c) => c.screen && c !== selected)
+    .map((c) => {
+      const st = c[stageOf(c)];
+      const t = stageOf(c) === "screen" ? qualify(st.score, cfg.targets) : st.targets;
+      return sortable(c, stageOf(c), { passed: t.passed, distance: t.distance });
+    })
+    .sort((a, b) => Number(!!b.c.full) - Number(!!a.c.full) || rank(a, b))
+    .map((x) => x.c);
+  return [selected, ...rest].slice(0, 3);
+})();
+
+// Golden on the unseen articles: for the fight card, and the golden side of those quiz articles.
+let goldenConfirm = null;
+if (order.length && confirm && fits("golden on the unseen set (fight card only)", stages.run({ cfg: scfg, n: confirm.length, words: words(confirm), promptTokens: Math.ceil(golden.text.length / 4) }))) {
+  goldenConfirm = await upToBudget(runPrompt(ctx, golden.text, confirm), () => null);
+  if (goldenConfirm) report.golden.confirm = { judge: writer.judge.model, ...withReason(stageResult(goldenConfirm, plainsOf(confirm))), runs: goldenConfirm.map(keepRun), forFightCardOnly: true };
+}
+
+// Quiz content for one candidate. Publication checks drop any article where either summary makes
+// something up, so articles are added in rounds until enough pass: the first round fills the quiz,
+// later rounds top up the shortfall (twice over). Every round reuses the same saved article picks, so an
+// alternate pays only for its own summaries. Each round is estimated first.
+async function quizFor(cand, id) {
+  const asked = [];
+  const results = [];
+  let checker = null;
+  const gRuns = [];
+  const cRuns = [];
+  async function publish(articles, g, c) {
+    if (!articles.length) return;
+    const pub = await upToBudget(publicationChecks(ctx, articles, [{ promptId: golden.id, runs: g }, { promptId: id, runs: c }]), () => ({ passing: [], results: [] }));
+    checker ||= pub.checker;
+    results.push(...pub.results);
+    asked.push(...(await upToBudget(addQuestions(ctx, pub.passing, [g, c]), () => pub.passing.filter((a) => a.question))));
+  }
+  const candConfirm = runsCache.get(cand)?.confirm;
+  if (confirm && goldenConfirm && candConfirm) {
+    gRuns.push(...goldenConfirm);
+    cRuns.push(...candConfirm);
+    await publish([...confirm], goldenConfirm, candConfirm);
+  }
+  for (let round = 1; round <= 3 && asked.length < want && !stopped(); round++) {
+    const n = round === 1 ? Math.max(0, cfg.articles.quiz - (candConfirm ? confirm.length : 0)) : Math.max(6, (want - asked.length) * 2);
+    if (!n || !fits(`quiz round ${round} for candidate ${cand.n}: ${n} articles`, stages.quiz({ cfg: scfg, n, words: 2400, promptTokens: 300 }))) break;
+    const got = await upToBudget(
+      (async () => {
+        const more = await prepareSet(`quiz-${round}`, n, { baseline: false });
+        const [g, c] = await Promise.all([runPrompt(ctx, golden.text, more, { judge: false }), runPrompt(ctx, cand.prompt, more, { judge: false })]);
+        gRuns.push(...g);
+        cRuns.push(...c);
+        return { more, g, c };
+      })(),
+      () => null
+    );
+    if (!got) break;
+    await publish(got.more, got.g, got.c);
+  }
+  return { asked, results, checker, gRuns, cRuns };
+}
+
+const id = order.length ? nextPromptId(model) : null;
+report.alternates = [];
+let quizDone = null;
+for (const [k, cand] of order.entries()) {
+  if (k > 0 && stopped()) break; // money or a provider stopped us: an alternate wouldn't fare better
+  const q = await quizFor(cand, id);
+  quizDone = { cand, ...q };
+  if (q.asked.length >= minQuiz) break;
+  report.alternates.push({ candidate: cand.n, published: q.asked.length, why: `Only ${q.asked.length} quiz articles passed the publication check (needs ${minQuiz}).` });
+  log(`#${cand.n}: only ${q.asked.length} quiz articles passed the publication check${k + 1 < order.length && !stopped() ? "; trying the next candidate" : ""}`);
+}
+
+if (quizDone) {
+  selected = quizDone.cand;
+  for (const c of report.candidates) delete c.selected;
   selected.selected = true;
+  if (report.alternates.length) selected.selectedBecause += `; the higher-ranked pick${report.alternates.length > 1 ? "s" : ""} couldn't get enough quiz articles past the publication check`;
   report.outcome = "challenger";
   const final = selected.confirm || selected.full || selected.screen;
   report.challenger = {
@@ -382,12 +500,6 @@ if (selected) {
     targets: final.targets,
     score: final.score,
   };
-  // Golden on the same unseen articles, for the fight card only.
-  let goldenConfirm = null;
-  if (confirm && fits("golden on the unseen set (fight card only)", stages.run({ cfg: scfg, n: confirm.length, words: words(confirm), promptTokens: Math.ceil(golden.text.length / 4) }))) {
-    goldenConfirm = await upToBudget(runPrompt(ctx, golden.text, confirm), () => null);
-    if (goldenConfirm) report.golden.confirm = { judge: writer.judge.model, ...withReason(stageResult(goldenConfirm, plainsOf(confirm))), runs: goldenConfirm.map(keepRun), forFightCardOnly: true };
-  }
   report.fightCard = {
     articles: confirm ? confirm.length : 0,
     writer: writer.name,
@@ -395,54 +507,11 @@ if (selected) {
     golden: report.golden.confirm ? { score: report.golden.confirm.score, targets: report.golden.confirm.targets } : null,
     challenger: selected.confirm ? { score: selected.confirm.score, targets: selected.confirm.targets } : null,
   };
-
-  // Quiz content: the unseen articles (both prompts already written and graded) plus quiz-only ones.
-  const challengerConfirm = runsCache.get(selected)?.confirm;
-  let quiz = [];
-  let gRuns = [];
-  let cRuns = [];
-  if (confirm && goldenConfirm && challengerConfirm) {
-    quiz = [...confirm];
-    gRuns = [...goldenConfirm];
-    cRuns = [...challengerConfirm];
-  }
-  // Publication checks drop any article where either summary makes something up, so quiz articles are
-  // added in rounds until enough pass: the first round fills the quiz, later rounds top up the
-  // shortfall (twice over). Each round is estimated first; quiz articles cost about half a cent each.
-  const want = cfg.articles.quizTarget ?? 12;
-  const asked = [];
-  const pubResults = [];
-  let pubChecker = null;
-  async function publishBatch(articles, g, c) {
-    if (!articles.length) return;
-    const pub = await upToBudget(publicationChecks(ctx, articles, [{ promptId: golden.id, runs: g }, { promptId: id, runs: c }]), () => ({ passing: [], results: [] }));
-    pubChecker ||= pub.checker;
-    pubResults.push(...pub.results);
-    const ok = await upToBudget(addQuestions(ctx, pub.passing, [g, c]), () => pub.passing.filter((a) => a.question));
-    asked.push(...ok);
-  }
-  await publishBatch(quiz, gRuns, cRuns);
-  for (let round = 1; round <= 3 && asked.length < want; round++) {
-    const n = round === 1 ? Math.max(0, cfg.articles.quiz - quiz.length) : Math.max(6, (want - asked.length) * 2);
-    if (!n || !fits(`quiz round ${round}: ${n} articles`, stages.quiz({ cfg: scfg, n, words: 2400, promptTokens: 300 }))) break;
-    const got = await upToBudget(
-      (async () => {
-        const more = await prepareSet(`quiz-${round}`, n, { baseline: false });
-        const [g, c] = await Promise.all([runPrompt(ctx, golden.text, more, { judge: false }), runPrompt(ctx, selected.prompt, more, { judge: false })]);
-        gRuns.push(...g);
-        cRuns.push(...c);
-        return { more, g, c };
-      })(),
-      () => null
-    );
-    if (!got) break;
-    await publishBatch(got.more, got.g, got.c);
-  }
-  report.publication = { rules: cfg.publication, checker: pubChecker?.model, results: pubResults, published: asked.map((a) => a.slug), wanted: want };
+  const { asked, results, checker, gRuns, cRuns } = quizDone;
+  report.publication = { rules: cfg.publication, checker: checker?.model, results, published: asked.map((a) => a.slug), wanted: want };
 
   // Activate only with enough quiz content: the quiz serves an article only if it has both prompts'
   // summaries, so a challenger without content would empty the quiz for everyone.
-  const minQuiz = cfg.articles.minQuiz ?? 5;
   if (asked.length >= minQuiz) {
     writeArticles(asked, { [golden.id]: runsBySlug(gRuns), [id]: runsBySlug(cRuns) });
     writeText(`prompts/${model}/${id}.md`, selected.prompt);
