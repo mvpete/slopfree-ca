@@ -8,6 +8,7 @@ import { readJSON, readGolden } from "./lib/store.js";
 import { readPrinciples, injectPrinciples } from "./lib/principles.js";
 import { injectModels } from "./lib/models-table.js";
 import { buildExamples } from "./lib/examples.js";
+import { fightData, renderFight } from "./lib/fight.js";
 import { loadConfig } from "./lib/config.js";
 
 const OUT = path.join(REPO, "_site");
@@ -109,6 +110,17 @@ const examplesNav = homeNav
     buildExamples(ROOT, model, m.golden, m.challenger, slugs, { date: latest?.date, writer: latest?.writerModel || cfgNow.writerModel, judge: latest?.judgeModel || cfgNow.judgeModel, nav: examplesNav, scores: { golden: latest?.golden?.id === m.golden.id ? { score: latest.golden.score, passed: latest.golden.passed } : null, challenger: latest?.challenger && latest.challenger.id === m.challenger ? { score: latest.challenger.score || latest.challenger.confirm?.score || latest.challenger.search?.score, passed: latest.challenger.passed ?? true } : null }, gate: latest?.gate || cfgNow.gate, wrapper: cfgNow.wrapper, challengerText: m.challenger ? fs.readFileSync(path.join(ROOT, `prompts/${model}/${m.challenger}.md`), "utf8").trim() : null })
   );
 }
+// Fight card: golden vs challenger, from the repo's JSON. Its data is published too.
+{
+  const model = models[0];
+  const data = fightData(ROOT, model, new Date().toISOString().slice(0, 10));
+  fs.writeFileSync(path.join(OUT, "content/fight.json"), JSON.stringify(data, null, 2));
+  const fightNav = homeNav
+    .replace(/href="#/g, 'href="./#')
+    .replace(/ data-section="[^"]*"/g, "")
+    .replace('<a href="fight.html">', '<a href="fight.html" class="active" aria-current="page">');
+  fs.writeFileSync(path.join(OUT, "fight.html"), renderFight(data, { nav: fightNav }));
+}
 fs.writeFileSync(path.join(OUT, ".nojekyll"), "");
 fs.writeFileSync(
   path.join(OUT, "js/config.js"),
@@ -126,7 +138,7 @@ fs.writeFileSync(path.join(OUT, "index.html"), html);
 
 // Versioned asset URLs, applied last: a browser can never pair a new page with an old cached script or stylesheet.
 const ver = (rel) => createHash("sha256").update(fs.readFileSync(path.join(OUT, rel))).digest("hex").slice(0, 10);
-for (const page of ["index.html", "examples.html"]) {
+for (const page of ["index.html", "examples.html", "fight.html"]) {
   const p = path.join(OUT, page);
   if (!fs.existsSync(p)) continue;
   fs.writeFileSync(p, fs.readFileSync(p, "utf8").replace(/(href|src)="(css\/styles\.css|js\/main\.js|js\/config\.js)"/g, (_, attr, rel) => `${attr}="${rel}?v=${ver(rel)}"`));
