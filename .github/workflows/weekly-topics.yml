@@ -1,15 +1,20 @@
 name: weekly-topics
 
 # Weekly cycle: decide last week's reader test, then search for a new challenger.
-# Both land in one bot PR that auto-merges when CI passes.
+# Both land in one bot PR, which auto-merges when CI passes (never when it promotes a new golden).
+#
+# Money: the search checks every provider and the week's cost before spending (preflight), stops
+# cleanly at the budget or on a provider failure, and keeps everything it paid for in .cache. That
+# cache is saved even when the run fails, so "Re-run jobs" the same day replays paid work for free and
+# shares one $2 cap with the first attempt.
 on:
   schedule:
     - cron: "0 13 * * 5" # Fridays 13:00 UTC (8am Eastern)
   workflow_dispatch:
     inputs:
-      max_attempts:
-        description: "Max candidate prompts to try (10-20)"
-        default: "20"
+      pool:
+        description: "Candidate prompts in this week's pool"
+        default: "12"
 
 permissions:
   contents: read
@@ -28,8 +33,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm ci
 
+      # Includes the offline end-to-end tests of this very pipeline (fake models, no spending).
       - run: npm test
+
+      - name: Run date
+        id: day
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      # Paid calls, article picks and spend from an earlier attempt today, if any.
+      - name: Restore today's paid work
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/weekly-${{ steps.day.outputs.date }}
+          key: weekly-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            weekly-${{ steps.day.outputs.date }}-
 
       - name: Decide last week's reader test
         id: decide
@@ -48,13 +68,23 @@ jobs:
         run: node scripts/weekly-topics.js
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          MAX_ATTEMPTS: ${{ inputs.max_attempts }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          RUN_DATE: ${{ steps.day.outputs.date }}
+          POOL: ${{ inputs.pool }}
+
+      # Saved whatever happened above, so a rerun never pays twice.
+      - name: Save today's paid work
+        if: always() && steps.decide.outputs.decision != 'running'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/weekly-${{ steps.day.outputs.date }}
+          key: weekly-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Keep this run's results (also if the PR step fails)
         if: always() && steps.decide.outputs.decision != 'running'
         uses: actions/upload-artifact@v4
         with:
-          name: weekly-results
+          name: weekly-results-${{ github.run_attempt }}
           path: |
             prompts/
             content/
@@ -89,24 +119,22 @@ jobs:
             data/
           labels: bot
 
+      # A reader-test win changes golden.json. That is never merged automatically: a maintainer merges it.
       - name: Enable auto-merge
-        if: steps.pr.outputs.pull-request-number && steps.run.outputs.auto_merge == 'true'
+        if: steps.pr.outputs.pull-request-number && steps.run.outputs.auto_merge == 'true' && steps.decide.outputs.decision != 'win'
         run: gh pr merge --auto --squash "${{ steps.pr.outputs.pull-request-number }}"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
 
-      # The PR above still records the attempts and losers; the run itself goes red so a failed search is visible.
-      - name: Fail if no candidate prompt passed
-        if: steps.run.conclusion == 'success' && steps.run.outputs.outcome != 'challenger'
+      # Red when there's no activated challenger, with what to do about it.
+      - name: Pending - rerun to finish
+        if: steps.run.conclusion == 'success' && steps.run.outputs.outcome == 'pending'
         run: |
-          echo "::error::No candidate prompt passed the eval (outcome: ${{ steps.run.outputs.outcome }}). See the PR and evals/${{ steps.run.outputs.date }}.json."
+          echo "::error::A challenger was picked but its quiz content isn't finished (a provider failed or the budget ran out). Fix the cause, then use Re-run jobs: everything already paid for is replayed free, under the same \$2 cap. Details: evals/${{ steps.run.outputs.date }}.json"
           exit 1
 
-      - name: Flag a failing golden prompt
-        if: steps.run.outputs.golden_passed == 'false'
+      - name: No challenger
+        if: steps.run.conclusion == 'success' && steps.run.outputs.outcome == 'none'
         run: |
-          gh issue create \
-            --title "Golden prompt failed the eval on ${{ steps.run.outputs.date }}" \
-            --body "See evals/${{ steps.run.outputs.date }}.json and PR #${{ steps.pr.outputs.pull-request-number }}."
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          echo "::error::No challenger this week. The PR says why (preflight failed, nothing to compete, or the week's budget is spent)."
+          exit 1

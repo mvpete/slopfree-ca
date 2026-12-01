@@ -4,6 +4,7 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 import { loadConfig, ROOT } from "./lib/config.js";
 import { score, checkGate, reasonOf } from "./lib/gate.js";
+import { recheckV2 } from "./lib/recheck.js";
 import { decide } from "./lib/decide.js";
 import { QUEUE_NAME, questionId } from "./lib/util.js";
 
@@ -33,8 +34,12 @@ for (const f of changed.filter((f) => f.startsWith("prompts/queue/") && exists(f
 }
 
 // Eval: re-check the gate from the stored per-article numbers instead of trusting the verdict.
-for (const f of changed.filter((f) => /^evals\/\d{4}-\d{2}-\d{2}\.json$/.test(f) && exists(f))) {
+for (const f of changed.filter((f) => /^evals\/\d{4}-\d{2}-\d{2}(-run\d+)?\.json$/.test(f) && exists(f))) {
   const report = json(f);
+  if (report.schemaVersion === 2) {
+    errors.push(...recheckV2(f, report, { json, exists, text: (rel) => fs.readFileSync(file(rel), "utf8") }));
+    continue;
+  }
   if (report.outcome !== "challenger") continue;
   const c = report.challenger;
   for (const stage of ["search", "confirm"]) {
@@ -67,8 +72,21 @@ for (const f of changed.filter((f) => /^evals\/\d{4}-\d{2}-\d{2}-decision\.json$
   if (!exists(`prompts/${d.model}/losers/${d.outcome === "win" ? d.golden : d.challenger}.md`)) errors.push(`${f}: missing loser file`);
 }
 
+// Targets, screening, objectives and publication rules change only on purpose, with a note saying why.
+if (changed.includes("slopfree.config.json")) {
+  const before = (() => {
+    try { return JSON.parse(execSync(`git show origin/${base}:slopfree.config.json`, { cwd: ROOT, encoding: "utf8" })); } catch { return null; }
+  })();
+  const now = json("slopfree.config.json");
+  const watched = ["targets", "screening", "objectives", "publication"];
+  const moved = before ? watched.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(now[k] ?? null)) : [];
+  if (moved.length && !changed.includes("evals/criteria-log.md"))
+    errors.push(`slopfree.config.json changes ${moved.join(", ")}: add an entry to evals/criteria-log.md saying what changed and why`);
+}
+
 if (errors.length) {
   console.error("PR checks failed:\n- " + errors.join("\n- "));
   process.exit(1);
 }
 console.log(`PR checks passed (${changed.length} files${isBot ? ", bot PR" : ""}).`);
+
