@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-04",
+  "model": "openai",
+  "golden": "p-0001",
+  "challenger": "p-0006",
+  "seed": "2026-12-04:p-0001:p-0006",
+  "snapshot": "data/answers-2026-12-04.json",
+  "outcome": "thin",
+  "reason": "Not enough evidence: 4 challenger and 18 golden answers (needs 10 each).",
+  "numbers": {
+    "answers": {
+      "golden": 18,
+      "challenger": 4
+    },
+    "accuracy": {
+      "golden": 0.8333333333333334,
+      "challenger": 0.5
+    },
+    "quizzes": 6,
+    "excluded": {
+      "tooGuessable": [],
+      "junkQuizzes": 0
+    },
+    "all": {
+      "accuracyDiff": -0.33333333333333337,
+      "timeDiff": 0.07595730626286062,
+      "pFaster": 0.20925,
+      "pClearlyWorse": 0.812
+    },
+    "nonNative": null
+  }
+}

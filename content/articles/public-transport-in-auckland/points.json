@@ -1,0 +1,18 @@
+{
+  "points": [],
+  "key": [],
+  "question": {
+    "text": "What does Auckland's public transport network mainly use?",
+    "options": [
+      "Buses, trains, and ferries",
+      "Trams and buses",
+      "Trains only",
+      "Ferries only"
+    ],
+    "answer": 0,
+    "quotes": [
+      "Auckland’s public transport network serves New Zealand’s largest metropolitan area with buses, trains and ferries, coordinated by Auckland Transport.",
+      "- Auckland Transport coordinates bus, train, and ferry services across the metropolitan region."
+    ]
+  }
+}

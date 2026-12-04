@@ -1,0 +1,18 @@
+{
+  "points": [],
+  "key": [],
+  "question": {
+    "text": "What caused Wideroe Flight 744 to crash near Namsos Airport?",
+    "options": [
+      "Flying too low in poor weather",
+      "Technical malfunction of the aircraft",
+      "Fuel exhaustion mid-flight",
+      "Hijacking by unknown attackers"
+    ],
+    "answer": 0,
+    "quotes": [
+      "Widerøe Flight 744 crashed during its approach to Namsos Airport, Norway, on 27 October 1993, killing six of the 19 people aboard, including both pilots. The Twin Otter struck a hill near Berg after flying too low in poor weather.",
+      "The Twin Otter struck terrain during its approach after descending too low in poor weather."
+    ]
+  }
+}
