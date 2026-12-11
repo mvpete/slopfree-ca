@@ -1,0 +1,7 @@
+{
+  "slug": "kilowatt-hour",
+  "writer": "gpt",
+  "summary": "A kilowatt-hour (kWh) is a unit of energy equal to 3.6 megajoules. It is the energy used by a one-kilowatt device running for one hour, and utilities commonly use it to bill electricity. Larger amounts are often measured in megawatt-hours, gigawatt-hours, or terawatt-hours.\n\nA kilowatt measures power, or the rate at which energy is delivered; a kilowatt-hour measures energy. The notation kW/h is incorrect for kilowatt-hour because it means kilowatts per hour, a rate of change in power. Although kWh is widely used, SI style prefers kW⋅h or kW h.\n\nFor a device with constant power use, energy consumption is its power in kilowatts multiplied by operating hours. Electricity cost also depends on the price per kilowatt-hour. Larger customers may face additional charges based on peak demand, and industrial customers may have power-factor charges. Annual energy figures such as GWh per year express average power when divided by the hours in a year.",
+  "words": 153,
+  "dashes": 0
+}

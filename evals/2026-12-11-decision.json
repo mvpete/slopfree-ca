@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-11",
+  "model": "openai",
+  "golden": "p-0001",
+  "challenger": "p-0007",
+  "seed": "2026-12-11:p-0001:p-0007",
+  "snapshot": "data/answers-2026-12-11.json",
+  "outcome": "thin",
+  "reason": "Not enough evidence: 0 challenger and 18 golden answers (needs 10 each).",
+  "numbers": {
+    "answers": {
+      "golden": 18,
+      "challenger": 0
+    },
+    "accuracy": {
+      "golden": 0.8333333333333334,
+      "challenger": null
+    },
+    "quizzes": 6,
+    "excluded": {
+      "tooGuessable": [],
+      "junkQuizzes": 0
+    },
+    "all": null,
+    "nonNative": null
+  }
+}

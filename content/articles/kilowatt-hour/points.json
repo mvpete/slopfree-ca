@@ -1,0 +1,18 @@
+{
+  "points": [],
+  "key": [],
+  "question": {
+    "text": "What does a kilowatt-hour measure?",
+    "options": [
+      "Energy used over time",
+      "Power rate",
+      "Electricity price",
+      "Device weight"
+    ],
+    "answer": 0,
+    "quotes": [
+      "A kilowatt-hour (kWh) measures energy.",
+      "A kilowatt-hour (kWh) is a unit of energy equal to 3.6 megajoules."
+    ]
+  }
+}
