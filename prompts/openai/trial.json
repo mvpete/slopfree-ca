@@ -1,7 +1,7 @@
 {
-  "challenger": "p-0007",
-  "started": "2026-12-04",
-  "decideOn": "2026-12-11",
+  "challenger": "p-0008",
+  "started": "2026-12-11",
+  "decideOn": "2026-12-18",
   "writer": "gpt",
-  "source": "evals/2026-12-04.json"
+  "source": "evals/2026-12-11.json"
 }
