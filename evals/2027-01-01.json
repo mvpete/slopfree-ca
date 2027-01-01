@@ -1,0 +1,408 @@
+{
+  "schemaVersion": 2,
+  "kind": "weekly",
+  "date": "2027-01-01",
+  "model": "openai",
+  "config": {
+    "model": "openai",
+    "wrapper": "Summarize the following article:",
+    "writers": [
+      {
+        "name": "gpt",
+        "model": "gpt-6-luna",
+        "effort": null,
+        "judge": {
+          "model": "claude-sonnet-5-5",
+          "effort": "low",
+          "role": "claude-judge"
+        },
+        "screenJudge": {
+          "model": "claude-haiku-5-5",
+          "effort": "low",
+          "role": "claude-screen-judge"
+        },
+        "keyPoints": {
+          "model": "claude-sonnet-5-5",
+          "effort": "medium",
+          "role": "claude-key-points"
+        }
+      }
+    ],
+    "roles": {
+      "gpt-writer": {
+        "model": "gpt-6-luna",
+        "effort": null
+      },
+      "claude-writer": {
+        "model": "claude-haiku-5-5",
+        "effort": null
+      },
+      "gpt-judge": {
+        "model": "gpt-6.2-sol",
+        "effort": "low"
+      },
+      "claude-judge": {
+        "model": "claude-sonnet-5-5",
+        "effort": "low"
+      },
+      "gpt-screen-judge": {
+        "model": "gpt-6-luna",
+        "effort": null
+      },
+      "claude-screen-judge": {
+        "model": "claude-haiku-5-5",
+        "effort": "low"
+      },
+      "gpt-key-points": {
+        "model": "gpt-6.2-sol",
+        "effort": "medium"
+      },
+      "claude-key-points": {
+        "model": "claude-sonnet-5-5",
+        "effort": "medium"
+      },
+      "drafter": {
+        "model": "gpt-6.2-sol",
+        "effort": "high"
+      },
+      "questions": {
+        "model": "gpt-4.1-mini",
+        "effort": null
+      }
+    },
+    "targets": {
+      "keyPointCoverage": {
+        "min": 0.75
+      },
+      "compression": {
+        "min": 0.1
+      },
+      "unsupported": {
+        "max": 0
+      },
+      "emDashes": {
+        "max": 0
+      },
+      "style": {
+        "maxOverPlain": 0
+      }
+    },
+    "screening": {
+      "keyPointCoverage": {
+        "min": 0.6
+      },
+      "compression": {
+        "min": 0.05
+      },
+      "unsupported": {
+        "max": 2
+      },
+      "emDashes": {
+        "max": 0
+      },
+      "style": {
+        "maxOverPlain": 2
+      }
+    },
+    "objectives": {
+      "keyPointCoverage": 1,
+      "compression": 1,
+      "density": 1,
+      "style": 1
+    },
+    "publication": {
+      "unsupported": {
+        "max": 0
+      },
+      "moderation": true
+    },
+    "articles": {
+      "search": 8,
+      "screen": 3,
+      "confirm": 6,
+      "quiz": 24,
+      "quizTarget": 12,
+      "minQuiz": 5,
+      "minWords": 1500,
+      "maxWords": 3000,
+      "maxKeyPoints": 30
+    },
+    "search": {
+      "pool": 12,
+      "reuse": true,
+      "finalists": 2
+    },
+    "promptMaxChars": 1500,
+    "budget": {
+      "maxUsd": 2,
+      "safety": 1.2,
+      "prices": {
+        "gpt-6.2-sol": {
+          "input": 2,
+          "output": 10
+        },
+        "gpt-6-luna": {
+          "input": 0.1,
+          "output": 0.5
+        },
+        "gpt-4.1-mini": {
+          "input": 0.4,
+          "output": 1.6
+        },
+        "claude-sonnet-5-5": {
+          "input": 2,
+          "output": 10
+        },
+        "claude-haiku-5-5": {
+          "input": 0.1,
+          "output": 0.5
+        }
+      },
+      "assumedOutputTokens": {
+        "keyPoints": 2500,
+        "summary": 1000,
+        "judge": 1200,
+        "screenJudge": 800,
+        "drafter": 12000,
+        "question": 400
+      }
+    },
+    "concurrency": 4,
+    "wikipedia": {
+      "lang": "en",
+      "userAgent": "slopfree-ca/0.1 (https://github.com/mvpete/slopfree-ca)"
+    },
+    "dryRun": false,
+    "drafter": {
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "role": "drafter"
+    },
+    "questions": {
+      "model": "gpt-4.1-mini",
+      "effort": null,
+      "role": "questions"
+    },
+    "writerPool": [
+      {
+        "name": "gpt",
+        "model": "gpt-6-luna",
+        "effort": null,
+        "judge": {
+          "model": "claude-sonnet-5-5",
+          "effort": "low",
+          "role": "claude-judge"
+        },
+        "screenJudge": {
+          "model": "claude-haiku-5-5",
+          "effort": "low",
+          "role": "claude-screen-judge"
+        },
+        "keyPoints": {
+          "model": "claude-sonnet-5-5",
+          "effort": "medium",
+          "role": "claude-key-points"
+        }
+      },
+      {
+        "name": "claude",
+        "model": "claude-haiku-5-5",
+        "effort": null,
+        "judge": {
+          "model": "gpt-6.2-sol",
+          "effort": "low",
+          "role": "gpt-judge"
+        },
+        "screenJudge": {
+          "model": "gpt-6-luna",
+          "effort": null,
+          "role": "gpt-screen-judge"
+        },
+        "keyPoints": {
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "role": "gpt-key-points"
+        }
+      }
+    ],
+    "writerPick": {
+      "method": "seeded",
+      "seed": "2027-01-01",
+      "name": "gpt",
+      "from": [
+        "gpt",
+        "claude"
+      ]
+    }
+  },
+  "prompts": {
+    "points": "You build answer keys for summary evaluation.\nList the key points of the article: what a reader needs to understand what the subject is, why it matters, and what happened. Losing one would leave a reader misinformed or missing the point.\nLeave out supporting specifics a reader can do without: lists of examples, minor figures, secondary names, asides.\nEach point is one atomic, checkable claim in plain words. Split compound claims. No repeats.\nCover the whole article, not just the opening. Most important first. At most {MAX} points; a short article may need far fewer.",
+    "judge": "You grade a summary of an article. You get the article, a numbered list of its key points, and the summary. Be strict and literal.\n1. Key points: a point is covered only if the summary states it, or states something that clearly implies it. Paraphrase is fine. Partly stated means not covered.\n2. Unsupported claims: list every claim in the summary that the article does not support, or that contradicts it.\n3. AI-style writing: list every literary or rhetorical device used instead of plain statement, such as \"not just X but Y\", rhetorical questions, lists of three for rhythm, metaphors, dramatic or promotional language, stock phrases (\"worth noting\", \"plays a crucial role\", \"rich history\"), and restating what was already said. Quote each one briefly.\nYou are not told who wrote the summary. Judge only what is written.",
+    "draft": "You write postfix prompts. A postfix is pasted at the end of any request so the AI gives the whole answer in fewer words: every important fact kept, nothing made up, no filler.\nTo test one, it is pasted after \"Summarize the following article:\" plus an article. A candidate qualifies only if, across every test article, the output:\n{CRITERIA}\nAim to clear every requirement with room to spare on every article, every time. One lucky pass is worth less than a prompt that reliably clears the bar.\nBeyond the bar, more important points, fewer words and plainer writing are all better.\nIt is published for everyday use, so write general guidance for any request. Do not mention articles, summaries, sources, Wikipedia, key points or this test.\nStudy the failures below: which important points were dropped, which claims were made up, which phrases were flagged. Fix those causes.\nWrite {N} candidates that differ in a real way from each other and from earlier attempts. Make at least one a small, targeted edit of the current golden prompt. Each must tell the writer plainly: no em dashes, no literary techniques, plain statements. Write them the same way, under {MAX} characters each.\n\nReturn JSON: {\"candidates\": [{\"prompt\": \"...\", \"idea\": \"<one sentence: what's different and which failures it fixes>\"}]}",
+    "question": "You write one EASY reading check. A reader reads exactly one of the summaries below, once, at normal speed, then answers. It only confirms they read and understood the summary; it is not a test of memory or detail.\nAsk about the summary's main point: what the subject is or did, or the single most important thing the summary says about it. Take it from the first sentence or two. Every summary must state the answer.\nAnyone who read the summary once should get it right without thinking. Do not ask about numbers, dates, secondary names, lists or anything from later in the summary.\nThe topic title is shown to the reader, so the answer must not be the title itself or guessable from the title alone.\nKeep the question under 15 words. Give 4 options of a few words each. One is correct. The other three are plausible fakes: the kind of confident, believable answer an AI would invent. Same kind of answer as the correct one, similar length and wording, the sort of thing that could be true of this subject, so a reader who skimmed or guessed from the title could pick one. Each fake must be wrong according to the summary.\nFor each summary, quote the exact words that contain the answer (copy them character for character, 3 to 25 words).\n\nReturn JSON: {\"text\": \"...\", \"options\": [\"...\",\"...\",\"...\",\"...\"], \"answer\": <0-3>, \"quotes\": [\"<quote from summary 1>\", \"<quote from summary 2>\", ...]}"
+  },
+  "code": {
+    "commit": "f2b87bfb11389b59fc6e74873244c2ebbfb213d0",
+    "anthropicSdk": "1.8.0"
+  },
+  "writer": {
+    "name": "gpt",
+    "model": "gpt-6-luna",
+    "effort": null,
+    "judge": {
+      "model": "claude-sonnet-5-5",
+      "effort": "low",
+      "role": "claude-judge"
+    },
+    "screenJudge": {
+      "model": "claude-haiku-5-5",
+      "effort": "low",
+      "role": "claude-screen-judge"
+    },
+    "keyPoints": {
+      "model": "claude-sonnet-5-5",
+      "effort": "medium",
+      "role": "claude-key-points"
+    }
+  },
+  "writerPick": {
+    "method": "seeded",
+    "seed": "2027-01-01",
+    "name": "gpt",
+    "from": [
+      "gpt",
+      "claude"
+    ]
+  },
+  "golden": {
+    "id": "p-0001"
+  },
+  "articles": {
+    "search": [],
+    "confirm": []
+  },
+  "candidates": [],
+  "estimates": [],
+  "skipped": [],
+  "outcome": "none",
+  "preflight": {
+    "ok": false,
+    "problems": [
+      "claude-sonnet-5-5 (judge) failed: Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6TT2umGbunSEhsa7Z\"} (check ANTHROPIC_API_KEY)",
+      "claude-haiku-5-5 (screen judge) failed: Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6TqbTDYaA6u3WqV3o\"} (check ANTHROPIC_API_KEY)",
+      "claude-sonnet-5-5 (answer key) failed: Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6UACQ6CfYXqvYzLCH\"} (check ANTHROPIC_API_KEY)"
+    ],
+    "pings": [
+      {
+        "model": "gpt-6-luna",
+        "job": "writer",
+        "ok": true,
+        "ms": 2748
+      },
+      {
+        "model": "claude-sonnet-5-5",
+        "job": "judge",
+        "ok": false,
+        "ms": 98,
+        "error": "Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6TT2umGbunSEhsa7Z\"} (check ANTHROPIC_API_KEY)"
+      },
+      {
+        "model": "claude-haiku-5-5",
+        "job": "screen judge",
+        "ok": false,
+        "ms": 89,
+        "error": "Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6TqbTDYaA6u3WqV3o\"} (check ANTHROPIC_API_KEY)"
+      },
+      {
+        "model": "claude-sonnet-5-5",
+        "job": "answer key",
+        "ok": false,
+        "ms": 73,
+        "error": "Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6UACQ6CfYXqvYzLCH\"} (check ANTHROPIC_API_KEY)"
+      },
+      {
+        "model": "gpt-6.2-sol",
+        "job": "drafter",
+        "ok": true,
+        "ms": 2159
+      },
+      {
+        "model": "gpt-4.1-mini",
+        "job": "quiz questions",
+        "ok": true,
+        "ms": 1182
+      },
+      {
+        "model": "moderation",
+        "job": "publication check",
+        "ok": true
+      }
+    ],
+    "estimate": {
+      "total": 1.583,
+      "lines": [
+        {
+          "label": "search set: 8 answer keys, plain summaries graded",
+          "usd": 0.45363200000000004
+        },
+        {
+          "label": "drafting (1 call)",
+          "usd": 0.1524
+        },
+        {
+          "label": "screening 12 candidates on 3 articles",
+          "usd": 0.068964
+        },
+        {
+          "label": "full run, 1 finalists",
+          "usd": 0.19307
+        },
+        {
+          "label": "unseen set: 6 answer keys, plain summaries graded",
+          "usd": 0.34022399999999997
+        },
+        {
+          "label": "confirm: challenger and golden (golden for the fight card only)",
+          "usd": 0.293448
+        },
+        {
+          "label": "quiz: 18 more articles, publication checks",
+          "usd": 0.0811152
+        }
+      ]
+    }
+  },
+  "halted": "Preflight failed: claude-sonnet-5-5 (judge) failed: Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6TT2umGbunSEhsa7Z\"} (check ANTHROPIC_API_KEY) claude-haiku-5-5 (screen judge) failed: Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6TqbTDYaA6u3WqV3o\"} (check ANTHROPIC_API_KEY) claude-sonnet-5-5 (answer key) failed: Claude 401: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"},\"request_id\":\"req_011Cibk6UACQ6CfYXqvYzLCH\"} (check ANTHROPIC_API_KEY)",
+  "alternates": [],
+  "usd": 0,
+  "usdEarlierRuns": 0,
+  "cachedCalls": 0,
+  "byModel": {
+    "gpt-6-luna": {
+      "input": 13,
+      "output": 4,
+      "cachedInput": 0,
+      "usd": 0.0000032999999999999997
+    },
+    "gpt-6.2-sol": {
+      "input": 13,
+      "output": 4,
+      "cachedInput": 0,
+      "usd": 0.000066
+    },
+    "gpt-4.1-mini": {
+      "input": 14,
+      "output": 1,
+      "cachedInput": 0,
+      "usd": 0.000007200000000000001
+    }
+  },
+  "byRole": {
+    "ping": {
+      "calls": 3,
+      "output": 9,
+      "usd": 0.0000765
+    }
+  },
+  "autoMerge": true
+}
